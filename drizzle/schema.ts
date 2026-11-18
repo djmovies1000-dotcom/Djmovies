@@ -1,28 +1,95 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import { int, mysqlEnum, mysqlTable, text, timestamp, varchar, decimal } from "drizzle-orm/mysql-core";
 
-/**
- * Core user table backing auth flow.
- * Extend this file with additional tables as your product grows.
- * Columns use camelCase to match both database fields and generated types.
- */
 export const users = mysqlTable("users", {
-  /**
-   * Surrogate primary key. Auto-incremented numeric value managed by the database.
-   * Use this for relations between tables.
-   */
   id: int("id").autoincrement().primaryKey(),
-  /** Manus OAuth identifier (openId) returned from the OAuth callback. Unique per user. */
   openId: varchar("openId", { length: 64 }).notNull().unique(),
   name: text("name"),
   email: varchar("email", { length: 320 }),
   loginMethod: varchar("loginMethod", { length: 64 }),
   role: mysqlEnum("role", ["user", "admin"]).default("user").notNull(),
+  phone: varchar("phone", { length: 32 }).unique(),
+  status: mysqlEnum("status", ["active", "suspended"]).default("active").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
 });
 
+export const djCategories = mysqlTable("dj_categories", {
+  id: int("id").autoincrement().primaryKey(),
+  name: varchar("name", { length: 120 }).notNull().unique(),
+  slug: varchar("slug", { length: 140 }).notNull().unique(),
+  imageUrl: text("imageUrl"),
+  description: text("description"),
+  isPublished: int("isPublished").default(1).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const movies = mysqlTable("movies", {
+  id: int("id").autoincrement().primaryKey(),
+  categoryId: int("categoryId").notNull(),
+  title: varchar("title", { length: 220 }).notNull(),
+  slug: varchar("slug", { length: 240 }).notNull().unique(),
+  djName: varchar("djName", { length: 120 }).notNull(),
+  description: text("description").notNull(),
+  keywords: text("keywords"),
+  releaseYear: int("releaseYear").notNull(),
+  durationSeconds: int("durationSeconds").notNull(),
+  price: decimal("price", { precision: 10, scale: 2 }).notNull(),
+  currency: varchar("currency", { length: 8 }).default("KES").notNull(),
+  posterUrl: text("posterUrl"),
+  trailerUrl: text("trailerUrl"),
+  playbackAssetKey: text("playbackAssetKey"),
+  downloadAssetKey: text("downloadAssetKey"),
+  isPublished: int("isPublished").default(0).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const moviePurchases = mysqlTable("movie_purchases", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  movieId: int("movieId").notNull(),
+  paymentId: int("paymentId"),
+  amount: decimal("amount", { precision: 10, scale: 2 }).notNull(),
+  currency: varchar("currency", { length: 8 }).default("KES").notNull(),
+  status: mysqlEnum("status", ["pending", "paid", "refunded", "failed"]).default("pending").notNull(),
+  purchasedAt: timestamp("purchasedAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export const payments = mysqlTable("payments", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  provider: mysqlEnum("provider", ["mpesa", "stripe", "manual"]).notNull(),
+  providerReference: varchar("providerReference", { length: 180 }).unique(),
+  amount: decimal("amount", { precision: 10, scale: 2 }).notNull(),
+  currency: varchar("currency", { length: 8 }).default("KES").notNull(),
+  status: mysqlEnum("status", ["initiated", "processing", "succeeded", "failed", "cancelled"]).default("initiated").notNull(),
+  processedEventId: varchar("processedEventId", { length: 180 }).unique(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const downloads = mysqlTable("downloads", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  movieId: int("movieId").notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export const watchHistory = mysqlTable("watch_history", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  movieId: int("movieId").notNull(),
+  progressSeconds: int("progressSeconds").default(0).notNull(),
+  completed: int("completed").default(0).notNull(),
+  lastWatchedAt: timestamp("lastWatchedAt").defaultNow().onUpdateNow().notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
-
-// TODO: Add your tables here
+export type Movie = typeof movies.$inferSelect;
+export type InsertMovie = typeof movies.$inferInsert;
+export type DjCategory = typeof djCategories.$inferSelect;
+export type InsertDjCategory = typeof djCategories.$inferInsert;
