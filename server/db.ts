@@ -29,6 +29,16 @@ export async function upsertUser(user: InsertUser): Promise<void> {
   }
 
   try {
+    // The first account becomes the initial administrator. This decision is
+    // made server-side and only for a newly inserted user; later sign-ins do
+    // not overwrite an existing user's role.
+    const existingUser = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.openId, user.openId))
+      .limit(1);
+    const hasAnyUsers = await db.select({ id: users.id }).from(users).limit(1);
+
     const values: InsertUser = {
       openId: user.openId,
     };
@@ -54,6 +64,8 @@ export async function upsertUser(user: InsertUser): Promise<void> {
     if (user.role !== undefined) {
       values.role = user.role;
       updateSet.role = user.role;
+    } else if (existingUser.length === 0 && hasAnyUsers.length === 0) {
+      values.role = 'admin';
     } else if (user.openId === ENV.ownerOpenId) {
       values.role = 'admin';
       updateSet.role = 'admin';

@@ -29,4 +29,4 @@ The application schema and server router already separate payment records from m
 
 ## Admin access
 
-The starter's authenticated user records use the `role` field and the server exposes an `adminProcedure` boundary. Seed or promote administrators through a controlled database migration or server-side operator flow; do not expose role changes to the browser. The admin studio UI is structured for movie/category/customer/transaction management and should be connected to those protected procedures before launch.
+The first newly registered account is automatically assigned `role = 'admin'` by the server. Every later account remains a regular customer unless an existing administrator promotes it through a protected server-side operation. The starter's authenticated user records use the `role` field and the server exposes an `adminProcedure` boundary. Do not expose role changes to the browser. The admin studio UI is structured for movie/category/customer/transaction management and should be connected to those protected procedures before launch.
