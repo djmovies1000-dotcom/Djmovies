@@ -9,8 +9,10 @@ import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
 import { verifyLegacyWebhookSignature, verifyTransaction } from "../paystack";
 import { getDb } from "../db";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { moviePurchases, payments, walletBalances, walletTopups } from "../../drizzle/schema";
+import { sdk } from "./sdk";
+import path from "path";
 
 async function startServer() {
   const app = express();
@@ -64,6 +66,18 @@ async function startServer() {
       createContext,
     })
   );
+  app.get("/api/media/:slug", async (req, res) => {
+    try {
+      const user = await sdk.authenticateRequest(req);
+      const db = await getDb();
+      if (!db || !user || req.params.slug !== "strellinh-1796014280094") return res.sendStatus(404);
+      const owned = (await db.select({ id: moviePurchases.id }).from(moviePurchases).where(and(eq(moviePurchases.userId, user.id), eq(moviePurchases.movieId, 1), eq(moviePurchases.status, "paid"))).limit(1)).length > 0;
+      if (!owned) return res.sendStatus(403);
+      return res.sendFile(path.resolve(process.cwd(), "client/public/media/testing-movie.mp4"));
+    } catch {
+      return res.sendStatus(401);
+    }
+  });
   // development mode uses Vite, production mode uses static files
   if (process.env.NODE_ENV === "development") {
     await setupVite(app, server);
