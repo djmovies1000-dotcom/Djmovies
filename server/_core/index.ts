@@ -10,7 +10,7 @@ import { serveStatic, setupVite } from "./vite";
 import { verifyLegacyWebhookSignature, verifyTransaction } from "../paystack";
 import { getDb } from "../db";
 import { eq } from "drizzle-orm";
-import { payments } from "../../drizzle/schema";
+import { moviePurchases, payments, walletBalances, walletTopups } from "../../drizzle/schema";
 
 async function startServer() {
   const app = express();
@@ -20,13 +20,30 @@ async function startServer() {
     if (!verifyLegacyWebhookSignature(req.body as Buffer, signature)) return res.sendStatus(401);
     res.sendStatus(200);
     try {
-      const event = JSON.parse((req.body as Buffer).toString("utf8")) as { event?: string; data?: { reference?: string } };
-      if (event.event !== "charge.success" || !event.data?.reference) return;
-      const verified = await verifyTransaction(event.data.reference);
-      if (verified.data?.status !== "success") return;
+      const event = JSON.parse((req.body as Buffer).toString("utf8")) as { event?: string; data?: { reference?: string; transaction_reference?: string } };
       const db = await getDb();
       if (!db) return;
-      await db.update(payments).set({ status: "succeeded" }).where(eq(payments.providerReference, event.data.reference));
+      if (event.event === "charge.success" && event.data?.reference) {
+        const verified = await verifyTransaction(event.data.reference);
+        if (verified.data?.status === "success") await db.update(payments).set({ status: "succeeded" }).where(eq(payments.providerReference, event.data.reference));
+        return;
+      }
+      const refundEvents = new Set(["refund.pending", "refund.processing", "refund.needs-attention", "refund.failed", "refund.processed"]);
+      if (event.event && refundEvents.has(event.event) && event.data?.transaction_reference) {
+        const refundStatus = event.event.replace("refund.", "");
+        const payment = (await db.select({ id: payments.id, userId: payments.userId }).from(payments).where(eq(payments.providerReference, event.data.transaction_reference)).limit(1))[0];
+        if (!payment) return;
+        await db.update(payments).set({ refundStatus }).where(eq(payments.id, payment.id));
+        if (refundStatus === "processed") {
+          await db.update(payments).set({ status: "refunded" }).where(eq(payments.id, payment.id));
+          await db.update(moviePurchases).set({ status: "refunded" }).where(eq(moviePurchases.paymentId, payment.id));
+          const topup = (await db.select().from(walletTopups).where(eq(walletTopups.paymentId, payment.id)).limit(1))[0];
+          if (topup) {
+            const balance = (await db.select().from(walletBalances).where(eq(walletBalances.userId, payment.userId)).limit(1))[0];
+            if (balance) await db.update(walletBalances).set({ balanceCents: balance.balanceCents - topup.amountCents }).where(eq(walletBalances.id, balance.id));
+          }
+        }
+      }
     } catch (error) {
       console.warn("[Paystack] Webhook processing deferred");
     }

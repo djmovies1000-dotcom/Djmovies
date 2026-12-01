@@ -29,6 +29,23 @@ export type PaystackVerification = {
   };
 };
 
+export type PaystackRefund = {
+  status: boolean;
+  message: string;
+  data?: {
+    status?: string;
+    amount?: number;
+    reference?: string;
+    transaction?: { reference?: string };
+  };
+};
+
+export type PaystackBalance = {
+  status: boolean;
+  message: string;
+  data?: Array<{ currency?: string; balance?: number }>;
+};
+
 export const paystackConfigured = () => Boolean(process.env.PAYSTACK_SECRET_KEY?.trim());
 
 function secret() {
@@ -80,6 +97,23 @@ export async function createMpesaCharge(input: { amountCents: number; phone: str
 
 export async function verifyTransaction(reference: string) {
   return request<PaystackVerification>(`/transaction/verify/${encodeURIComponent(reference)}`, { method: "GET" });
+}
+
+export async function createRefund(input: { transaction: string; amountCents?: number; reference: string; customerNote: string; merchantNote: string }) {
+  return request<PaystackRefund>("/refund", {
+    method: "POST",
+    body: JSON.stringify({
+      transaction: input.transaction,
+      ...(input.amountCents ? { amount: input.amountCents } : {}),
+      reference: input.reference,
+      customer_note: input.customerNote,
+      merchant_note: input.merchantNote,
+    }),
+  });
+}
+
+export async function getPaystackBalance() {
+  return request<PaystackBalance>("/balance", { method: "GET" });
 }
 
 export function verifyLegacyWebhookSignature(rawBody: Buffer, signature: string | undefined) {
