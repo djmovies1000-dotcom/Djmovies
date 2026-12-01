@@ -54,10 +54,13 @@ async function fulfillPayment(db: any, reference: string) {
     if (payment.status !== "succeeded") await db.update(payments).set({ status: "succeeded" }).where(eq(payments.id, payment.id));
     const topup = (await db.select().from(walletTopups).where(eq(walletTopups.paymentId, payment.id)).limit(1))[0];
     if (topup && topup.status !== "successful") {
-      await db.update(walletTopups).set({ status: "successful" }).where(and(eq(walletTopups.id, topup.id), eq(walletTopups.status, "pending")));
-      const existing = (await db.select().from(walletBalances).where(eq(walletBalances.userId, payment.userId)).limit(1))[0];
-      if (!existing) await db.insert(walletBalances).values({ userId: payment.userId, balanceCents: topup.amountCents });
-      else await db.update(walletBalances).set({ balanceCents: existing.balanceCents + topup.amountCents }).where(and(eq(walletBalances.id, existing.id), eq(walletBalances.balanceCents, existing.balanceCents)));
+      const topupUpdate = await db.update(walletTopups).set({ status: "successful" }).where(and(eq(walletTopups.id, topup.id), eq(walletTopups.status, "pending")));
+      const changed = Number((topupUpdate as unknown as [{ affectedRows?: number }])[0]?.affectedRows ?? 0);
+      if (changed === 1) {
+        const existing = (await db.select().from(walletBalances).where(eq(walletBalances.userId, payment.userId)).limit(1))[0];
+        if (!existing) await db.insert(walletBalances).values({ userId: payment.userId, balanceCents: topup.amountCents });
+        else await db.update(walletBalances).set({ balanceCents: existing.balanceCents + topup.amountCents }).where(and(eq(walletBalances.id, existing.id), eq(walletBalances.balanceCents, existing.balanceCents)));
+      }
     }
     const purchase = (await db.select().from(moviePurchases).where(eq(moviePurchases.paymentId, payment.id)).limit(1))[0];
     if (purchase && purchase.status !== "paid") await db.update(moviePurchases).set({ status: "paid", purchasedAt: new Date() }).where(eq(moviePurchases.id, purchase.id));
