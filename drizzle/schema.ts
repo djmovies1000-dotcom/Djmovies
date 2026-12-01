@@ -62,12 +62,32 @@ export const moviePurchases = mysqlTable("movie_purchases", {
 export const payments = mysqlTable("payments", {
   id: int("id").autoincrement().primaryKey(),
   userId: int("userId").notNull(),
-  provider: mysqlEnum("provider", ["mpesa", "stripe", "manual"]).notNull(),
+  provider: mysqlEnum("provider", ["paystack", "mpesa", "stripe", "manual"]).notNull(),
   providerReference: varchar("providerReference", { length: 180 }).unique(),
   amount: decimal("amount", { precision: 10, scale: 2 }).notNull(),
   currency: varchar("currency", { length: 8 }).default("KES").notNull(),
   status: mysqlEnum("status", ["initiated", "processing", "succeeded", "failed", "cancelled"]).default("initiated").notNull(),
   processedEventId: varchar("processedEventId", { length: 180 }).unique(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const walletBalances = mysqlTable("wallet_balances", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull().unique(),
+  balanceCents: int("balanceCents").default(0).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const walletTopups = mysqlTable("wallet_topups", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  paymentId: int("paymentId").notNull(),
+  amountCents: int("amountCents").notNull(),
+  status: mysqlEnum("status", ["pending", "successful", "failed"]).default("pending").notNull(),
+  providerReference: varchar("providerReference", { length: 180 }).unique(),
+  displayText: text("displayText"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });

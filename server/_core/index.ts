@@ -7,10 +7,30 @@ import { publicPlatformScript } from "./publicConfig";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
+import { verifyLegacyWebhookSignature, verifyTransaction } from "../paystack";
+import { getDb } from "../db";
+import { eq } from "drizzle-orm";
+import { payments } from "../../drizzle/schema";
 
 async function startServer() {
   const app = express();
   const server = createServer(app);
+  app.post("/api/paystack/webhook", express.raw({ type: "application/json" }), async (req, res) => {
+    const signature = String(req.headers["x-paystack-signature"] ?? req.headers["paystack-signature"] ?? "");
+    if (!verifyLegacyWebhookSignature(req.body as Buffer, signature)) return res.sendStatus(401);
+    res.sendStatus(200);
+    try {
+      const event = JSON.parse((req.body as Buffer).toString("utf8")) as { event?: string; data?: { reference?: string } };
+      if (event.event !== "charge.success" || !event.data?.reference) return;
+      const verified = await verifyTransaction(event.data.reference);
+      if (verified.data?.status !== "success") return;
+      const db = await getDb();
+      if (!db) return;
+      await db.update(payments).set({ status: "succeeded" }).where(eq(payments.providerReference, event.data.reference));
+    } catch (error) {
+      console.warn("[Paystack] Webhook processing deferred");
+    }
+  });
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));

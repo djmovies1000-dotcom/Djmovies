@@ -1,4 +1,4 @@
-import { desc, eq, or } from "drizzle-orm";
+import { and, desc, eq, or } from "drizzle-orm";
 import { scryptSync, timingSafeEqual } from "node:crypto";
 import { COOKIE_NAME } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
@@ -6,34 +6,27 @@ import { sdk } from "./_core/sdk";
 import { systemRouter } from "./_core/systemRouter";
 import { adminProcedure, protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
-import { djCategories, moviePurchases, movies, payments, users } from "../drizzle/schema";
+import { createMpesaCharge, normalizeKenyanPhone, paystackConfigured, verifyTransaction } from "./paystack";
+import { djCategories, moviePurchases, movies, payments, users, walletBalances, walletTopups } from "../drizzle/schema";
 
 type AuthInput = { identifier: string; password: string };
 const parseAuthInput = (value: unknown): AuthInput => {
   if (!value || typeof value !== "object") throw new Error("Login details are required");
   const input = value as Record<string, unknown>;
-  if (typeof input.identifier !== "string" || typeof input.password !== "string" || !input.identifier.trim() || !input.password) {
-    throw new Error("Identifier and password are required");
-  }
+  if (typeof input.identifier !== "string" || typeof input.password !== "string" || !input.identifier.trim() || !input.password) throw new Error("Identifier and password are required");
   return { identifier: input.identifier.trim(), password: input.password };
 };
 const parseAdminLoginInput = (value: unknown): { email: string; password: string } => {
   if (!value || typeof value !== "object") throw new Error("Login details are required");
   const input = value as Record<string, unknown>;
-  if (typeof input.email !== "string" || typeof input.password !== "string" || !input.email.trim() || !input.password) {
-    throw new Error("Email and password are required");
-  }
+  if (typeof input.email !== "string" || typeof input.password !== "string" || !input.email.trim() || !input.password) throw new Error("Email and password are required");
   return { email: input.email.trim(), password: input.password };
 };
 const verifyPassword = (password: string, stored: string | null) => {
   if (!stored?.startsWith("scrypt$")) return false;
   const [, saltHex, hashHex] = stored.split("$");
   if (!saltHex || !hashHex) return false;
-  try {
-    const expected = Buffer.from(hashHex, "hex");
-    const actual = scryptSync(password, Buffer.from(saltHex, "hex"), expected.length);
-    return expected.length === actual.length && timingSafeEqual(expected, actual);
-  } catch { return false; }
+  try { const expected = Buffer.from(hashHex, "hex"); const actual = scryptSync(password, Buffer.from(saltHex, "hex"), expected.length); return expected.length === actual.length && timingSafeEqual(expected, actual); } catch { return false; }
 };
 
 const LIVE_CATEGORIES = [
@@ -43,136 +36,65 @@ const LIVE_CATEGORIES = [
   { id: -4, name: "DJ COMEDY", slug: "dj-comedy", imageUrl: "https://images.unsplash.com/photo-1485846234645-a62644f84728?auto=format&fit=crop&w=900&q=80", displayOrder: 4 },
   { id: -5, name: "DJ ACTION", slug: "dj-action", imageUrl: "https://images.unsplash.com/photo-1536440136628-849c177e76a1?auto=format&fit=crop&w=900&q=80", displayOrder: 5 },
 ];
-
-const LIVE_MOVIES = [{
-  id: 1,
-  title: "Testing movie",
-  slug: "strellinh-1796014280094",
-  description: "Jetri movies bestr movie inthe world",
-  posterUrl: null,
-  trailerUrl: null,
-  categoryId: -1,
-  releaseYear: 2025,
-  genre: "Action",
-  durationMinutes: 4,
-  priceCents: 1000,
-  published: true,
-  popularScore: 0,
-  createdAt: new Date("2026-11-30T04:51:20.000Z"),
-  updatedAt: new Date("2026-11-30T11:03:39.000Z"),
-  price: 10,
-  categoryName: "Unsorted",
-  owned: false,
-}];
-
+const LIVE_MOVIES = [{ id: 1, title: "Testing movie", slug: "strellinh-1796014280094", description: "Jetri movies bestr movie inthe world", posterUrl: null, trailerUrl: null, categoryId: -1, releaseYear: 2025, genre: "Action", durationMinutes: 4, priceCents: 1000, published: true, popularScore: 0, createdAt: new Date("2026-11-30T04:51:20.000Z"), updatedAt: new Date("2026-11-30T11:03:39.000Z"), price: 10, categoryName: "Unsorted", owned: false }];
 type CatalogInput = { query?: string; section?: "all" | "latest" | "popular"; categoryId?: number };
-const parseCatalogInput = (value: unknown): CatalogInput => {
-  if (!value || typeof value !== "object") return {};
-  const input = value as Record<string, unknown>;
-  return {
-    query: typeof input.query === "string" ? input.query : undefined,
-    section: input.section === "latest" || input.section === "popular" || input.section === "all" ? input.section : "all",
-    categoryId: typeof input.categoryId === "number" ? input.categoryId : undefined,
-  };
-};
-const liveCatalog = (input: CatalogInput) => {
-  const query = input.query?.trim().toLowerCase();
-  return LIVE_MOVIES.filter(movie =>
-    (!query || [movie.title, movie.description, movie.genre, movie.categoryName].join(" ").toLowerCase().includes(query)) &&
-    (input.categoryId === undefined || movie.categoryId === input.categoryId)
-  );
-};
+const parseCatalogInput = (value: unknown): CatalogInput => { if (!value || typeof value !== "object") return {}; const input = value as Record<string, unknown>; return { query: typeof input.query === "string" ? input.query : undefined, section: input.section === "latest" || input.section === "popular" || input.section === "all" ? input.section : "all", categoryId: typeof input.categoryId === "number" ? input.categoryId : undefined }; };
+const liveCatalog = (input: CatalogInput) => { const query = input.query?.trim().toLowerCase(); return LIVE_MOVIES.filter(movie => (!query || [movie.title, movie.description, movie.genre, movie.categoryName].join(" ").toLowerCase().includes(query)) && (input.categoryId === undefined || movie.categoryId === input.categoryId)); };
+const parseSlug = (value: unknown) => { if (!value || typeof value !== "object" || typeof (value as Record<string, unknown>).slug !== "string") throw new Error("slug is required"); return { slug: (value as Record<string, string>).slug }; };
+const parseTransaction = (value: unknown) => { if (!value || typeof value !== "object" || typeof (value as Record<string, unknown>).transactionId !== "number") throw new Error("transactionId is required"); return { transactionId: (value as Record<string, number>).transactionId }; };
+const parseTopup = (value: unknown) => { if (!value || typeof value !== "object") throw new Error("Top-up details are required"); const input = value as Record<string, unknown>; const amountCents = Number(input.amountCents); if (!Number.isInteger(amountCents) || amountCents < 10000 || amountCents > 500000) throw new Error("Top-up must be between KES 100 and KES 5,000"); if (typeof input.phone !== "string" || !input.phone.trim()) throw new Error("Phone number is required"); return { amountCents, phone: input.phone.trim() }; };
+
+async function getBalance(db: any, userId: number) { const row = (await db.select().from(walletBalances).where(eq(walletBalances.userId, userId)).limit(1))[0]; return row?.balanceCents ?? 0; }
+async function fulfillPayment(db: any, reference: string) {
+  const verification = await verifyTransaction(reference);
+  const data = verification.data;
+  const payment = (await db.select().from(payments).where(eq(payments.providerReference, reference)).limit(1))[0];
+  if (!payment) return { status: "failed" as const, message: "Payment record not found" };
+  if (data?.status === "success" && data.amount === Math.round(Number(payment.amount) * 100) && data.currency === payment.currency) {
+    if (payment.status !== "succeeded") await db.update(payments).set({ status: "succeeded" }).where(eq(payments.id, payment.id));
+    const topup = (await db.select().from(walletTopups).where(eq(walletTopups.paymentId, payment.id)).limit(1))[0];
+    if (topup && topup.status !== "successful") {
+      await db.update(walletTopups).set({ status: "successful" }).where(and(eq(walletTopups.id, topup.id), eq(walletTopups.status, "pending")));
+      const existing = (await db.select().from(walletBalances).where(eq(walletBalances.userId, payment.userId)).limit(1))[0];
+      if (!existing) await db.insert(walletBalances).values({ userId: payment.userId, balanceCents: topup.amountCents });
+      else await db.update(walletBalances).set({ balanceCents: existing.balanceCents + topup.amountCents }).where(and(eq(walletBalances.id, existing.id), eq(walletBalances.balanceCents, existing.balanceCents)));
+    }
+    const purchase = (await db.select().from(moviePurchases).where(eq(moviePurchases.paymentId, payment.id)).limit(1))[0];
+    if (purchase && purchase.status !== "paid") await db.update(moviePurchases).set({ status: "paid", purchasedAt: new Date() }).where(eq(moviePurchases.id, purchase.id));
+    return { status: "successful" as const, message: "Payment confirmed" };
+  }
+  if (payment.status === "initiated" || payment.status === "processing") await db.update(payments).set({ status: "failed" }).where(eq(payments.id, payment.id));
+  const topup = (await db.select().from(walletTopups).where(eq(walletTopups.paymentId, payment.id)).limit(1))[0];
+  if (topup?.status === "pending") await db.update(walletTopups).set({ status: "failed" }).where(eq(walletTopups.id, topup.id));
+  return { status: "failed" as const, message: data?.gateway_response || "Payment was not completed" };
+}
 
 export const appRouter = router({
   system: systemRouter,
   auth: router({
-    me: publicProcedure.query(opts => opts.ctx.user),
-    bootstrapStatus: publicProcedure.query(() => ({ hasAccounts: true })),
-    login: publicProcedure.input(parseAuthInput).mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database is not available");
-      const identifier = input.identifier.toLowerCase();
-      const rows = await db.select().from(users).where(or(eq(users.phone, input.identifier), eq(users.email, identifier))).limit(1);
-      const user = rows[0];
-      if (!user || user.status !== "active" || !verifyPassword(input.password, user.passwordHash)) throw new Error("Invalid login details");
-      const token = await sdk.signSession({ openId: user.openId, appId: process.env.MANUS_PROJECT_ID ?? "", name: user.name ?? "" });
-      ctx.res.cookie(COOKIE_NAME, token, getSessionCookieOptions(ctx.req));
-      return { user };
-    }),
-    adminLogin: publicProcedure.input(parseAdminLoginInput).mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database is not available");
-      const email = input.email.trim().toLowerCase();
-      const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
-      const user = rows[0];
-      if (!user || user.role !== "admin" || user.status !== "active" || !verifyPassword(input.password, user.passwordHash)) throw new Error("Invalid admin credentials");
-      const token = await sdk.signSession({ openId: user.openId, appId: process.env.MANUS_PROJECT_ID ?? "", name: user.name ?? "" });
-      ctx.res.cookie(COOKIE_NAME, token, getSessionCookieOptions(ctx.req));
-      return { user };
-    }),
-    logout: publicProcedure.mutation(({ ctx }) => {
-      const cookieOptions = getSessionCookieOptions(ctx.req);
-      ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
-      return { success: true } as const;
-    }),
+    me: publicProcedure.query(opts => opts.ctx.user), bootstrapStatus: publicProcedure.query(() => ({ hasAccounts: true })),
+    login: publicProcedure.input(parseAuthInput).mutation(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const identifier = input.identifier.toLowerCase(); const rows = await db.select().from(users).where(or(eq(users.phone, input.identifier), eq(users.email, identifier))).limit(1); const user = rows[0]; if (!user || user.status !== "active" || !verifyPassword(input.password, user.passwordHash)) throw new Error("Invalid login details"); const token = await sdk.signSession({ openId: user.openId, appId: process.env.MANUS_PROJECT_ID ?? "", name: user.name ?? "" }); ctx.res.cookie(COOKIE_NAME, token, getSessionCookieOptions(ctx.req)); return { user }; }),
+    adminLogin: publicProcedure.input(parseAdminLoginInput).mutation(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const email = input.email.trim().toLowerCase(); const rows = await db.select().from(users).where(eq(users.email, email)).limit(1); const user = rows[0]; if (!user || user.role !== "admin" || user.status !== "active" || !verifyPassword(input.password, user.passwordHash)) throw new Error("Invalid admin credentials"); const token = await sdk.signSession({ openId: user.openId, appId: process.env.MANUS_PROJECT_ID ?? "", name: user.name ?? "" }); ctx.res.cookie(COOKIE_NAME, token, getSessionCookieOptions(ctx.req)); return { user }; }),
+    logout: publicProcedure.mutation(({ ctx }) => { const cookieOptions = getSessionCookieOptions(ctx.req); ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 }); return { success: true } as const; }),
   }),
-  catalog: router({
-    list: publicProcedure.input(parseCatalogInput).query(({ input }) => liveCatalog(input)),
-    categories: publicProcedure.query(() => LIVE_CATEGORIES),
-    config: publicProcedure.query(() => ({ paystackConfigured: true, storageConfigured: true })),
-    bySlug: publicProcedure.input((value: unknown) => {
-      if (!value || typeof value !== "object" || typeof (value as Record<string, unknown>).slug !== "string") throw new Error("slug is required");
-      return { slug: (value as Record<string, string>).slug };
-    }).query(({ input }) => liveCatalog({}).find(movie => movie.slug === input.slug) ?? null),
+  catalog: router({ list: publicProcedure.input(parseCatalogInput).query(({ input }) => liveCatalog(input)), categories: publicProcedure.query(() => LIVE_CATEGORIES), config: publicProcedure.query(() => ({ paystackConfigured: paystackConfigured(), storageConfigured: true })), bySlug: publicProcedure.input(parseSlug).query(({ input }) => liveCatalog({}).find(movie => movie.slug === input.slug) ?? null) }),
+  wallet: router({
+    balance: protectedProcedure.query(async ({ ctx }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); return { balanceCents: await getBalance(db, ctx.user.id), currency: "KES" }; }),
+    topups: protectedProcedure.query(async ({ ctx }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); return db.select().from(walletTopups).where(eq(walletTopups.userId, ctx.user.id)).orderBy(desc(walletTopups.createdAt)); }),
+    startTopup: protectedProcedure.input(parseTopup).mutation(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); if (!paystackConfigured()) return { status: "not_configured" as const, topupId: 0, message: "Payments are not configured yet" }; const phone = normalizeKenyanPhone(input.phone); const paymentInsert = await db.insert(payments).values({ userId: ctx.user.id, provider: "paystack", amount: (input.amountCents / 100).toFixed(2), currency: "KES", status: "initiated" }); const paymentId = Number(paymentInsert[0].insertId); const topupInsert = await db.insert(walletTopups).values({ userId: ctx.user.id, paymentId, amountCents: input.amountCents, status: "pending" }); const topupId = Number(topupInsert[0].insertId); const reference = `DJWALLET-${paymentId}-${Date.now()}`; try { const charge = await createMpesaCharge({ amountCents: input.amountCents, phone, email: ctx.user.email, reference, metadata: { type: "wallet_topup", userId: ctx.user.id, topupId } }); await db.update(payments).set({ providerReference: charge.data?.reference ?? reference, status: "processing" }).where(eq(payments.id, paymentId)); await db.update(walletTopups).set({ providerReference: charge.data?.reference ?? reference, displayText: charge.data?.display_text ?? "Approve the M-PESA prompt on your phone." }).where(eq(walletTopups.id, topupId)); return { status: "pending" as const, topupId, message: charge.data?.display_text ?? "Approve the M-PESA prompt on your phone." }; } catch { await db.update(payments).set({ status: "failed" }).where(eq(payments.id, paymentId)); await db.update(walletTopups).set({ status: "failed" }).where(eq(walletTopups.id, topupId)); throw new Error("Unable to start the M-PESA prompt"); } }),
+    topupStatus: protectedProcedure.input((value: unknown) => { if (!value || typeof value !== "object" || typeof (value as Record<string, unknown>).topupId !== "number") throw new Error("topupId is required"); return { topupId: (value as Record<string, number>).topupId }; }).query(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const topup = (await db.select().from(walletTopups).where(and(eq(walletTopups.id, input.topupId), eq(walletTopups.userId, ctx.user.id))).limit(1))[0]; if (!topup) throw new Error("Top-up not found"); if (topup.status === "pending" && topup.providerReference) await fulfillPayment(db, topup.providerReference); const updated = (await db.select().from(walletTopups).where(eq(walletTopups.id, input.topupId)).limit(1))[0] ?? topup; return { topup: updated, balanceCents: await getBalance(db, ctx.user.id) }; }),
   }),
-  purchases: router({
-    mine: protectedProcedure.query(async ({ ctx }) => {
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(moviePurchases).where(eq(moviePurchases.userId, ctx.user.id)).orderBy(desc(moviePurchases.createdAt));
-    }),
-    beginCheckout: protectedProcedure.input((value: unknown) => {
-      if (!value || typeof value !== "object" || !("movieId" in value) || typeof value.movieId !== "number") throw new Error("movieId is required");
-      return value as { movieId: number };
-    }).mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database is not available");
-      const movie = await db.select().from(movies).where(eq(movies.id, input.movieId)).limit(1);
-      if (!movie[0]) throw new Error("Movie not found");
-      const existing = await db.select().from(moviePurchases).where(eq(moviePurchases.movieId, input.movieId)).limit(1);
-      if (existing[0]?.status === "paid") return { status: "already_owned" as const, purchaseId: existing[0].id };
-      const result = await db.insert(moviePurchases).values({ userId: ctx.user.id, movieId: input.movieId, amount: movie[0].price, currency: movie[0].currency, status: "pending" });
-      return { status: "pending" as const, purchaseId: Number(result[0].insertId), message: "Awaiting provider verification" };
-    }),
+  purchase: router({
+    start: protectedProcedure.input((value: unknown) => { if (!value || typeof value !== "object") throw new Error("Purchase details are required"); const input = value as Record<string, unknown>; if (typeof input.slug !== "string" || typeof input.phone !== "string") throw new Error("Movie and phone are required"); return { slug: input.slug, phone: input.phone, email: typeof input.email === "string" ? input.email : undefined }; }).mutation(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const movie = liveCatalog({}).find(item => item.slug === input.slug); if (!movie) throw new Error("Movie not found"); const existing = (await db.select().from(moviePurchases).where(and(eq(moviePurchases.userId, ctx.user.id), eq(moviePurchases.movieId, movie.id), eq(moviePurchases.status, "paid"))).limit(1))[0]; if (existing) return { status: "owned" as const, message: "You already own this movie" }; if (!paystackConfigured()) return { status: "not_configured" as const, message: "Payments are not configured yet" }; const paymentInsert = await db.insert(payments).values({ userId: ctx.user.id, provider: "paystack", amount: (movie.priceCents / 100).toFixed(2), currency: "KES", status: "initiated" }); const paymentId = Number(paymentInsert[0].insertId); const purchaseInsert = await db.insert(moviePurchases).values({ userId: ctx.user.id, movieId: movie.id, paymentId, amount: (movie.priceCents / 100).toFixed(2), currency: "KES", status: "pending" }); const reference = `DJMOVIE-${paymentId}-${Date.now()}`; try { const charge = await createMpesaCharge({ amountCents: movie.priceCents, phone: input.phone, email: input.email ?? ctx.user.email, reference, metadata: { type: "movie_purchase", userId: ctx.user.id, movieId: movie.id, purchaseId: Number(purchaseInsert[0].insertId) } }); const providerReference = charge.data?.reference ?? reference; await db.update(payments).set({ providerReference, status: "processing" }).where(eq(payments.id, paymentId)); return { status: "pending" as const, transactionId: paymentId, message: charge.data?.display_text ?? "Approve the M-PESA prompt on your phone." }; } catch { await db.update(payments).set({ status: "failed" }).where(eq(payments.id, paymentId)); await db.update(moviePurchases).set({ status: "failed" }).where(eq(moviePurchases.paymentId, paymentId)); throw new Error("Unable to start the M-PESA prompt"); } }),
+    status: protectedProcedure.input(parseTransaction).query(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const payment = (await db.select().from(payments).where(and(eq(payments.id, input.transactionId), eq(payments.userId, ctx.user.id))).limit(1))[0]; if (!payment) throw new Error("Transaction not found"); if (payment.providerReference && payment.status !== "failed") await fulfillPayment(db, payment.providerReference); const updated = (await db.select().from(payments).where(eq(payments.id, input.transactionId)).limit(1))[0] ?? payment; return { status: updated.status === "succeeded" ? "successful" : updated.status === "failed" ? "failed" : "pending", payment: updated }; }),
+    fromBalance: protectedProcedure.input(parseSlug).mutation(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const movie = liveCatalog({}).find(item => item.slug === input.slug); if (!movie) throw new Error("Movie not found"); const balance = await getBalance(db, ctx.user.id); if (balance < movie.priceCents) throw new Error("Your balance is too low"); const existing = (await db.select().from(moviePurchases).where(and(eq(moviePurchases.userId, ctx.user.id), eq(moviePurchases.movieId, movie.id), eq(moviePurchases.status, "paid"))).limit(1))[0]; if (existing) return { message: "You already own this movie" }; const paymentInsert = await db.insert(payments).values({ userId: ctx.user.id, provider: "manual", amount: (movie.priceCents / 100).toFixed(2), currency: "KES", status: "succeeded" }); const paymentId = Number(paymentInsert[0].insertId); await db.insert(moviePurchases).values({ userId: ctx.user.id, movieId: movie.id, paymentId, amount: (movie.priceCents / 100).toFixed(2), currency: "KES", status: "paid", purchasedAt: new Date() }); const wallet = (await db.select().from(walletBalances).where(eq(walletBalances.userId, ctx.user.id)).limit(1))[0]; if (wallet) await db.update(walletBalances).set({ balanceCents: wallet.balanceCents - movie.priceCents }).where(eq(walletBalances.id, wallet.id)); return { message: "Movie unlocked from your balance" }; }),
   }),
-  admin: router({
-    overview: adminProcedure.query(async () => {
-      const db = await getDb();
-      if (!db) return { summary: { customers: 0, movies: LIVE_MOVIES.length, categories: LIVE_CATEGORIES.length, successfulPayments: 0, revenueCents: 0 } };
-      const [customerRows, movieRows, categoryRows, paymentRows] = await Promise.all([
-        db.select({ id: users.id }).from(users),
-        db.select({ id: movies.id }).from(movies),
-        db.select({ id: djCategories.id }).from(djCategories),
-        db.select({ id: payments.id }).from(payments),
-      ]);
-      return { summary: { customers: customerRows.length, movies: movieRows.length, categories: categoryRows.length, successfulPayments: paymentRows.length, revenueCents: 0 } };
-    }),
-    analytics: adminProcedure.input((value: unknown) => {
-      if (!value || typeof value !== "object") return { days: 30 };
-      const days = Number((value as Record<string, unknown>).days);
-      return { days: Number.isFinite(days) && days > 0 ? Math.min(days, 365) : 30 };
-    }).query(() => ({ statusBreakdown: [], topTitles: [], daily: [] })),
-    dashboard: adminProcedure.query(async () => {
-      const db = await getDb();
-      if (!db) return { movies: 0, categories: 0, transactions: 0 };
-      const [movieRows, categoryRows, transactionRows] = await Promise.all([
-        db.select({ id: movies.id }).from(movies),
-        db.select({ id: djCategories.id }).from(djCategories),
-        db.select({ id: payments.id }).from(payments),
-      ]);
-      return { movies: movieRows.length, categories: categoryRows.length, transactions: transactionRows.length };
-    }),
+  account: router({
+    paymentHistory: protectedProcedure.query(async ({ ctx }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const rows = await db.select().from(payments).where(eq(payments.userId, ctx.user.id)).orderBy(desc(payments.createdAt)); return rows.map(payment => ({ payment: { ...payment, amountCents: Math.round(Number(payment.amount) * 100), customerEmail: ctx.user.email, refundStatus: null }, movie: null })); }),
+    purchases: protectedProcedure.query(async ({ ctx }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); return db.select().from(moviePurchases).where(and(eq(moviePurchases.userId, ctx.user.id), eq(moviePurchases.status, "paid"))).orderBy(desc(moviePurchases.createdAt)); }),
+    mediaAccess: protectedProcedure.input((value: unknown) => { if (!value || typeof value !== "object") throw new Error("Media details are required"); return value as { slug: string; mode?: string }; }).mutation(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const movie = liveCatalog({}).find(item => item.slug === input.slug); if (!movie) throw new Error("Movie not found"); const owned = (await db.select().from(moviePurchases).where(and(eq(moviePurchases.userId, ctx.user.id), eq(moviePurchases.movieId, movie.id), eq(moviePurchases.status, "paid"))).limit(1))[0]; if (!owned) throw new Error("Purchase required"); throw new Error("Movie media is not configured yet"); }),
   }),
+  purchases: router({ mine: protectedProcedure.query(async ({ ctx }) => { const db = await getDb(); if (!db) return []; return db.select().from(moviePurchases).where(eq(moviePurchases.userId, ctx.user.id)).orderBy(desc(moviePurchases.createdAt)); }), beginCheckout: protectedProcedure.input((value: unknown) => { if (!value || typeof value !== "object" || typeof (value as Record<string, unknown>).movieId !== "number") throw new Error("movieId is required"); return value as { movieId: number }; }).mutation(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const movie = await db.select().from(movies).where(eq(movies.id, input.movieId)).limit(1); if (!movie[0]) throw new Error("Movie not found"); const result = await db.insert(moviePurchases).values({ userId: ctx.user.id, movieId: input.movieId, amount: movie[0].price, currency: movie[0].currency, status: "pending" }); return { status: "pending" as const, purchaseId: Number(result[0].insertId), message: "Awaiting provider verification" }; }) }),
+  admin: router({ overview: adminProcedure.query(async () => { const db = await getDb(); if (!db) return { summary: { customers: 0, movies: LIVE_MOVIES.length, categories: LIVE_CATEGORIES.length, successfulPayments: 0, revenueCents: 0 } }; const [customerRows, movieRows, categoryRows, paymentRows] = await Promise.all([db.select({ id: users.id }).from(users), db.select({ id: movies.id }).from(movies), db.select({ id: djCategories.id }).from(djCategories), db.select({ id: payments.id }).from(payments).where(eq(payments.status, "succeeded"))]); return { summary: { customers: customerRows.length, movies: movieRows.length, categories: categoryRows.length, successfulPayments: paymentRows.length, revenueCents: 0 } }; }), analytics: adminProcedure.input((value: unknown) => { if (!value || typeof value !== "object") return { days: 30 }; const days = Number((value as Record<string, unknown>).days); return { days: Number.isFinite(days) && days > 0 ? Math.min(days, 365) : 30 }; }).query(() => ({ statusBreakdown: [], topTitles: [], daily: [] })), dashboard: adminProcedure.query(async () => { const db = await getDb(); if (!db) return { movies: 0, categories: 0, transactions: 0 }; const [movieRows, categoryRows, transactionRows] = await Promise.all([db.select({ id: movies.id }).from(movies), db.select({ id: djCategories.id }).from(djCategories), db.select({ id: payments.id }).from(payments)]); return { movies: movieRows.length, categories: categoryRows.length, transactions: transactionRows.length }; }) }),
 });
-
 export type AppRouter = typeof appRouter;
