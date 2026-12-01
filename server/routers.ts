@@ -1,10 +1,40 @@
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, or } from "drizzle-orm";
+import { scryptSync, timingSafeEqual } from "node:crypto";
 import { COOKIE_NAME } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
+import { sdk } from "./_core/sdk";
 import { systemRouter } from "./_core/systemRouter";
 import { adminProcedure, protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
-import { djCategories, moviePurchases, movies, payments } from "../drizzle/schema";
+import { djCategories, moviePurchases, movies, payments, users } from "../drizzle/schema";
+
+type AuthInput = { identifier: string; password: string };
+const parseAuthInput = (value: unknown): AuthInput => {
+  if (!value || typeof value !== "object") throw new Error("Login details are required");
+  const input = value as Record<string, unknown>;
+  if (typeof input.identifier !== "string" || typeof input.password !== "string" || !input.identifier.trim() || !input.password) {
+    throw new Error("Identifier and password are required");
+  }
+  return { identifier: input.identifier.trim(), password: input.password };
+};
+const parseAdminLoginInput = (value: unknown): { email: string; password: string } => {
+  if (!value || typeof value !== "object") throw new Error("Login details are required");
+  const input = value as Record<string, unknown>;
+  if (typeof input.email !== "string" || typeof input.password !== "string" || !input.email.trim() || !input.password) {
+    throw new Error("Email and password are required");
+  }
+  return { email: input.email.trim(), password: input.password };
+};
+const verifyPassword = (password: string, stored: string | null) => {
+  if (!stored?.startsWith("scrypt$")) return false;
+  const [, saltHex, hashHex] = stored.split("$");
+  if (!saltHex || !hashHex) return false;
+  try {
+    const expected = Buffer.from(hashHex, "hex");
+    const actual = scryptSync(password, Buffer.from(saltHex, "hex"), expected.length);
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  } catch { return false; }
+};
 
 const LIVE_CATEGORIES = [
   { id: -1, name: "DJ AFRO", slug: "dj-afro", imageUrl: "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=900&q=80", displayOrder: 1 },
@@ -58,6 +88,28 @@ export const appRouter = router({
   auth: router({
     me: publicProcedure.query(opts => opts.ctx.user),
     bootstrapStatus: publicProcedure.query(() => ({ hasAccounts: true })),
+    login: publicProcedure.input(parseAuthInput).mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) throw new Error("Database is not available");
+      const identifier = input.identifier.toLowerCase();
+      const rows = await db.select().from(users).where(or(eq(users.phone, input.identifier), eq(users.email, identifier))).limit(1);
+      const user = rows[0];
+      if (!user || user.status !== "active" || !verifyPassword(input.password, user.passwordHash)) throw new Error("Invalid login details");
+      const token = await sdk.signSession({ openId: user.openId, appId: process.env.MANUS_PROJECT_ID ?? "", name: user.name ?? "" });
+      ctx.res.cookie(COOKIE_NAME, token, getSessionCookieOptions(ctx.req));
+      return { user };
+    }),
+    adminLogin: publicProcedure.input(parseAdminLoginInput).mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) throw new Error("Database is not available");
+      const email = input.email.trim().toLowerCase();
+      const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
+      const user = rows[0];
+      if (!user || user.role !== "admin" || user.status !== "active" || !verifyPassword(input.password, user.passwordHash)) throw new Error("Invalid admin credentials");
+      const token = await sdk.signSession({ openId: user.openId, appId: process.env.MANUS_PROJECT_ID ?? "", name: user.name ?? "" });
+      ctx.res.cookie(COOKIE_NAME, token, getSessionCookieOptions(ctx.req));
+      return { user };
+    }),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
@@ -94,6 +146,22 @@ export const appRouter = router({
     }),
   }),
   admin: router({
+    overview: adminProcedure.query(async () => {
+      const db = await getDb();
+      if (!db) return { summary: { customers: 0, movies: LIVE_MOVIES.length, categories: LIVE_CATEGORIES.length, successfulPayments: 0, revenueCents: 0 } };
+      const [customerRows, movieRows, categoryRows, paymentRows] = await Promise.all([
+        db.select({ id: users.id }).from(users),
+        db.select({ id: movies.id }).from(movies),
+        db.select({ id: djCategories.id }).from(djCategories),
+        db.select({ id: payments.id }).from(payments),
+      ]);
+      return { summary: { customers: customerRows.length, movies: movieRows.length, categories: categoryRows.length, successfulPayments: paymentRows.length, revenueCents: 0 } };
+    }),
+    analytics: adminProcedure.input((value: unknown) => {
+      if (!value || typeof value !== "object") return { days: 30 };
+      const days = Number((value as Record<string, unknown>).days);
+      return { days: Number.isFinite(days) && days > 0 ? Math.min(days, 365) : 30 };
+    }).query(() => ({ statusBreakdown: [], topTitles: [], daily: [] })),
     dashboard: adminProcedure.query(async () => {
       const db = await getDb();
       if (!db) return { movies: 0, categories: 0, transactions: 0 };
