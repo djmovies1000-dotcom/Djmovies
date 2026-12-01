@@ -106,7 +106,27 @@ export const appRouter = router({
     adminLogin: publicProcedure.input(parseAdminLoginInput).mutation(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const email = input.email.trim().toLowerCase(); const rows = await db.select().from(users).where(eq(users.email, email)).limit(1); const user = rows[0]; if (!user || user.role !== "admin" || user.status !== "active" || !verifyPassword(input.password, user.passwordHash)) throw new Error("Invalid admin credentials"); const token = await sdk.signSession({ openId: user.openId, appId: process.env.MANUS_PROJECT_ID ?? "", name: user.name ?? "" }); ctx.res.cookie(COOKIE_NAME, token, getSessionCookieOptions(ctx.req)); return { user }; }),
     logout: publicProcedure.mutation(({ ctx }) => { const cookieOptions = getSessionCookieOptions(ctx.req); ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 }); return { success: true } as const; }),
   }),
-  catalog: router({ list: publicProcedure.input(parseCatalogInput).query(({ input }) => liveCatalog(input)), categories: publicProcedure.query(() => LIVE_CATEGORIES), config: publicProcedure.query(() => ({ paystackConfigured: paystackConfigured(), storageConfigured: true })), bySlug: publicProcedure.input(parseSlug).query(({ input }) => liveCatalog({}).find(movie => movie.slug === input.slug) ?? null) }),
+  catalog: router({
+    list: publicProcedure.input(parseCatalogInput).query(async ({ ctx, input }) => {
+      const catalog = liveCatalog(input);
+      if (!ctx.user) return catalog;
+      const db = await getDb();
+      if (!db) return catalog;
+      const owned = await db.select({ movieId: moviePurchases.movieId }).from(moviePurchases).where(and(eq(moviePurchases.userId, ctx.user.id), eq(moviePurchases.status, "paid")));
+      const ownedIds = new Set(owned.map(row => row.movieId));
+      return catalog.map(movie => ({ ...movie, owned: ownedIds.has(movie.id) }));
+    }),
+    categories: publicProcedure.query(() => LIVE_CATEGORIES),
+    config: publicProcedure.query(() => ({ paystackConfigured: paystackConfigured(), storageConfigured: true })),
+    bySlug: publicProcedure.input(parseSlug).query(async ({ ctx, input }) => {
+      const movie = liveCatalog({}).find(item => item.slug === input.slug);
+      if (!movie || !ctx.user) return movie ?? null;
+      const db = await getDb();
+      if (!db) return movie;
+      const purchase = await db.select({ id: moviePurchases.id }).from(moviePurchases).where(and(eq(moviePurchases.userId, ctx.user.id), eq(moviePurchases.movieId, movie.id), eq(moviePurchases.status, "paid"))).limit(1);
+      return { ...movie, owned: purchase.length > 0 };
+    })
+  }),
   wallet: router({
     balance: protectedProcedure.query(async ({ ctx }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); return { balanceCents: await getBalance(db, ctx.user.id), currency: "KES" }; }),
     topups: protectedProcedure.query(async ({ ctx }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); return db.select().from(walletTopups).where(eq(walletTopups.userId, ctx.user.id)).orderBy(desc(walletTopups.createdAt)); }),
