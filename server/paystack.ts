@@ -64,7 +64,8 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
     },
   });
   const body = (await response.json()) as T;
-  if (!response.ok) throw new Error("Paystack request failed");
+  const message = body && typeof body === "object" && typeof (body as { message?: unknown }).message === "string" ? String((body as unknown as { message: string }).message) : "Paystack request failed";
+  if (!response.ok || (body && typeof body === "object" && (body as { status?: unknown }).status === false)) throw new Error(`Paystack rejected the request: ${message}`);
   return body;
 }
 
@@ -78,7 +79,7 @@ export function normalizeKenyanPhone(value: string) {
 
 export function generatedEmail(phone: string) {
   const digest = crypto.createHash("sha256").update(phone).digest("hex").slice(0, 24);
-  return `mpesa-${digest}@djmovies.local`;
+  return `mpesa-${digest}@djmovies.com`;
 }
 
 export async function createMpesaCharge(input: { amountCents: number; phone: string; email?: string | null; reference: string; metadata: Record<string, unknown> }) {
@@ -87,7 +88,7 @@ export async function createMpesaCharge(input: { amountCents: number; phone: str
     body: JSON.stringify({
       amount: input.amountCents,
       currency: "KES",
-      email: input.email || generatedEmail(input.phone),
+      email: input.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email) ? input.email : generatedEmail(input.phone),
       reference: input.reference,
       mobile_money: { phone: normalizeKenyanPhone(input.phone), provider: "mpesa" },
       metadata: input.metadata,
