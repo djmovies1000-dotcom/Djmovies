@@ -1,5 +1,5 @@
 import { and, desc, eq, or } from "drizzle-orm";
-import { scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { COOKIE_NAME } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { sdk } from "./_core/sdk";
@@ -22,11 +22,23 @@ const parseAdminLoginInput = (value: unknown): { email: string; password: string
   if (typeof input.email !== "string" || typeof input.password !== "string" || !input.email.trim() || !input.password) throw new Error("Email and password are required");
   return { email: input.email.trim(), password: input.password };
 };
+const parseRegisterInput = (value: unknown) => {
+  if (!value || typeof value !== "object") throw new Error("Registration details are required");
+  const input = value as Record<string, unknown>;
+  if (typeof input.phone !== "string" || !input.phone.trim()) throw new Error("Phone number is required");
+  if (typeof input.password !== "string" || input.password.length < 8) throw new Error("Password must be at least 8 characters");
+  if (input.confirmPassword !== input.password) throw new Error("Passwords do not match");
+  return { phone: input.phone.trim(), email: typeof input.email === "string" && input.email.trim() ? input.email.trim().toLowerCase() : null, password: input.password };
+};
 const verifyPassword = (password: string, stored: string | null) => {
   if (!stored?.startsWith("scrypt$")) return false;
   const [, saltHex, hashHex] = stored.split("$");
   if (!saltHex || !hashHex) return false;
   try { const expected = Buffer.from(hashHex, "hex"); const actual = scryptSync(password, Buffer.from(saltHex, "hex"), expected.length); return expected.length === actual.length && timingSafeEqual(expected, actual); } catch { return false; }
+};
+const hashPassword = (password: string) => {
+  const salt = randomBytes(16);
+  return `scrypt$${salt.toString("hex")}$${scryptSync(password, salt, 64).toString("hex")}`;
 };
 
 const LIVE_CATEGORIES = [
@@ -76,6 +88,20 @@ export const appRouter = router({
   system: systemRouter,
   auth: router({
     me: publicProcedure.query(opts => opts.ctx.user), bootstrapStatus: publicProcedure.query(() => ({ hasAccounts: true })),
+    register: publicProcedure.input(parseRegisterInput).mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) throw new Error("Database is not available");
+      const existing = await db.select({ id: users.id }).from(users).where(eq(users.phone, input.phone)).limit(1);
+      if (existing.length) throw new Error("An account with this phone number already exists");
+      const accounts = await db.select({ id: users.id }).from(users).limit(1);
+      const openId = `phone:${input.phone}`;
+      await db.insert(users).values({ openId, phone: input.phone, email: input.email, passwordHash: hashPassword(input.password), loginMethod: "password", role: accounts.length ? "user" : "admin", status: "active", name: input.phone });
+      const user = (await db.select().from(users).where(eq(users.openId, openId)).limit(1))[0];
+      if (!user) throw new Error("Account could not be created");
+      const token = await sdk.signSession({ openId: user.openId, appId: process.env.MANUS_PROJECT_ID ?? "", name: user.name ?? "" });
+      ctx.res.cookie(COOKIE_NAME, token, getSessionCookieOptions(ctx.req));
+      return { user };
+    }),
     login: publicProcedure.input(parseAuthInput).mutation(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const identifier = input.identifier.toLowerCase(); const rows = await db.select().from(users).where(or(eq(users.phone, input.identifier), eq(users.email, identifier))).limit(1); const user = rows[0]; if (!user || user.status !== "active" || !verifyPassword(input.password, user.passwordHash)) throw new Error("Invalid login details"); const token = await sdk.signSession({ openId: user.openId, appId: process.env.MANUS_PROJECT_ID ?? "", name: user.name ?? "" }); ctx.res.cookie(COOKIE_NAME, token, getSessionCookieOptions(ctx.req)); return { user }; }),
     adminLogin: publicProcedure.input(parseAdminLoginInput).mutation(async ({ ctx, input }) => { const db = await getDb(); if (!db) throw new Error("Database is not available"); const email = input.email.trim().toLowerCase(); const rows = await db.select().from(users).where(eq(users.email, email)).limit(1); const user = rows[0]; if (!user || user.role !== "admin" || user.status !== "active" || !verifyPassword(input.password, user.passwordHash)) throw new Error("Invalid admin credentials"); const token = await sdk.signSession({ openId: user.openId, appId: process.env.MANUS_PROJECT_ID ?? "", name: user.name ?? "" }); ctx.res.cookie(COOKIE_NAME, token, getSessionCookieOptions(ctx.req)); return { user }; }),
     logout: publicProcedure.mutation(({ ctx }) => { const cookieOptions = getSessionCookieOptions(ctx.req); ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 }); return { success: true } as const; }),
