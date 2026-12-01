@@ -71,6 +71,18 @@ export async function storagePut(
   return { key, url: `/manus-storage/${key}` };
 }
 
+export async function storagePresignPut(relKey: string): Promise<{ key: string; uploadUrl: string; url: string }> {
+  const { forgeUrl, forgeKey } = getForgeConfig();
+  const key = appendHashSuffix(normalizeKey(relKey));
+  const presignUrl = new URL("v1/storage/presign/put", forgeUrl + "/");
+  presignUrl.searchParams.set("path", key);
+  const response = await fetch(presignUrl, { headers: { Authorization: `Bearer ${forgeKey}` } });
+  if (!response.ok) throw new Error(`Storage presign failed (${response.status})`);
+  const body = (await response.json()) as { url?: string };
+  if (!body.url) throw new Error("Storage returned an empty upload URL");
+  return { key, uploadUrl: body.url, url: `/manus-storage/${key}` };
+}
+
 export async function storageGet(relKey: string): Promise<{ key: string; url: string }> {
   const key = normalizeKey(relKey);
   return { key, url: `/manus-storage/${key}` };

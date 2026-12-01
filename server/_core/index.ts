@@ -11,8 +11,11 @@ import { verifyLegacyWebhookSignature, verifyTransaction } from "../paystack";
 import { getDb } from "../db";
 import { and, eq } from "drizzle-orm";
 import { moviePurchases, payments, walletBalances, walletTopups } from "../../drizzle/schema";
+import { movies } from "../../drizzle/schema";
+import { storageGetSignedUrl } from "../storage";
 import { sdk } from "./sdk";
 import path from "path";
+import { Readable } from "node:stream";
 
 async function startServer() {
   const app = express();
@@ -70,10 +73,19 @@ async function startServer() {
     try {
       const user = await sdk.authenticateRequest(req);
       const db = await getDb();
-      if (!db || !user || req.params.slug !== "strellinh-1796014280094") return res.sendStatus(404);
-      const owned = (await db.select({ id: moviePurchases.id }).from(moviePurchases).where(and(eq(moviePurchases.userId, user.id), eq(moviePurchases.movieId, 1), eq(moviePurchases.status, "paid"))).limit(1)).length > 0;
+      if (!db || !user) return res.sendStatus(404);
+      const movie = (await db.select().from(movies).where(eq(movies.slug, req.params.slug)).limit(1))[0];
+      if (!movie) return res.sendStatus(404);
+      const owned = (await db.select({ id: moviePurchases.id }).from(moviePurchases).where(and(eq(moviePurchases.userId, user.id), eq(moviePurchases.movieId, movie.id), eq(moviePurchases.status, "paid"))).limit(1)).length > 0;
       if (!owned) return res.sendStatus(403);
-      return res.sendFile(path.resolve(process.cwd(), "client/public/media/testing-movie.mp4"));
+      if (req.params.slug === "strellinh-1796014280094") return res.sendFile(path.resolve(process.cwd(), "client/public/media/testing-movie.mp4"));
+      if (!movie.playbackAssetKey) return res.sendStatus(404);
+      const upstream = await fetch(await storageGetSignedUrl(movie.playbackAssetKey));
+      if (!upstream.ok || !upstream.body) return res.sendStatus(404);
+      res.status(200).set("Content-Type", upstream.headers.get("content-type") ?? "video/mp4");
+      const length = upstream.headers.get("content-length");
+      if (length) res.set("Content-Length", length);
+      return Readable.fromWeb(upstream.body as any).pipe(res);
     } catch {
       return res.sendStatus(401);
     }
