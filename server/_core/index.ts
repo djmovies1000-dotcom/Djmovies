@@ -10,9 +10,8 @@ import { serveStatic, setupVite } from "./vite";
 import { verifyLegacyWebhookSignature, verifyTransaction } from "../paystack";
 import { getDb } from "../db";
 import { and, eq } from "drizzle-orm";
-import { moviePurchases, payments, walletBalances, walletTopups } from "../../drizzle/schema";
-import { movies } from "../../drizzle/schema";
-import { storageGetSignedUrl } from "../storage";
+import { moviePurchases, movies, payments, users, walletBalances, walletTopups } from "../../drizzle/schema";
+import { storageGetSignedUrl, storageUploadToKey } from "../storage";
 import { sdk } from "./sdk";
 import path from "path";
 import { Readable } from "node:stream";
@@ -51,6 +50,21 @@ async function startServer() {
       }
     } catch (error) {
       console.warn("[Paystack] Webhook processing deferred");
+    }
+  });
+  app.put("/api/admin/upload", express.raw({ type: "*/*", limit: "50mb" }), async (req, res) => {
+    try {
+      const user = await sdk.authenticateRequest(req);
+      const db = await getDb();
+      const key = typeof req.query.key === "string" ? req.query.key : "";
+      const contentType = typeof req.query.contentType === "string" ? req.query.contentType : String(req.headers["content-type"] ?? "application/octet-stream");
+      const admin = user && db ? (await db.select({ role: users.role }).from(users).where(eq(users.openId, user.openId)).limit(1))[0] : null;
+      if (!admin || admin.role !== "admin") return res.sendStatus(403);
+      if (!/^public\/djmovies\/posters\/[^/]+$/.test(key) && !/^private\/djmovies\/movies\/[^/]+$/.test(key)) return res.status(400).json({ error: "Invalid upload key" });
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: "Upload body is empty" });
+      return res.json(await storageUploadToKey(key, req.body, contentType));
+    } catch (error) {
+      return res.status(500).json({ error: error instanceof Error ? error.message : "Upload failed" });
     }
   });
   // Configure body parser with larger size limit for file uploads

@@ -28,6 +28,28 @@ function appendHashSuffix(relKey: string): string {
   return `${relKey.slice(0, lastDot)}_${hash}${relKey.slice(lastDot)}`;
 }
 
+export function storageCreateKey(relKey: string): string {
+  return appendHashSuffix(normalizeKey(relKey));
+}
+
+export async function storageUploadToKey(
+  relKey: string,
+  data: Buffer | Uint8Array,
+  contentType = "application/octet-stream",
+): Promise<{ key: string; url: string }> {
+  const { forgeUrl, forgeKey } = getForgeConfig();
+  const key = normalizeKey(relKey);
+  const presignUrl = new URL("v1/storage/presign/put", forgeUrl + "/");
+  presignUrl.searchParams.set("path", key);
+  const presignResp = await fetch(presignUrl, { headers: { Authorization: `Bearer ${forgeKey}` } });
+  if (!presignResp.ok) throw new Error(`Storage presign failed (${presignResp.status})`);
+  const body = (await presignResp.json()) as { url?: string };
+  if (!body.url) throw new Error("Forge returned empty presign URL");
+  const uploadResp = await fetch(body.url, { method: "PUT", headers: { "Content-Type": contentType }, body: new Blob([data as any], { type: contentType }) });
+  if (!uploadResp.ok) throw new Error(`Storage upload failed (${uploadResp.status})`);
+  return { key, url: `/manus-storage/${key}` };
+}
+
 export async function storagePut(
   relKey: string,
   data: Buffer | Uint8Array | string,
