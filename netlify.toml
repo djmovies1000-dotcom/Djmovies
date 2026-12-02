@@ -1,0 +1,14 @@
+[build]
+  # This repo is a single-package pnpm workspace whose only project is the root.
+  # pnpm never matches the workspace root with `--filter`, so the previous command
+  # (`pnpm --filter djmovies... run build`) built nothing and left no output to publish.
+  command = "pnpm run build:static"
+  # Vite writes the client bundle (index.html + assets) to dist/public.
+  publish = "dist/public"
+
+# Client-side routing (wouter): serve the app shell for routes like /catalog or /movie/:slug.
+# Existing static files are still served as-is because this rule is not forced.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
