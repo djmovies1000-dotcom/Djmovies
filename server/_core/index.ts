@@ -4,7 +4,7 @@ import { createServer } from "http";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { publicPlatformScript } from "./publicConfig";
-import { appRouter } from "../routers";
+import { appRouter, fulfillPayment } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
 import { verifyLegacyWebhookSignature, verifyTransaction } from "../paystack";
@@ -29,7 +29,7 @@ async function startServer() {
       if (!db) return;
       if (event.event === "charge.success" && event.data?.reference) {
         const verified = await verifyTransaction(event.data.reference);
-        if (verified.data?.status === "success") await db.update(payments).set({ status: "succeeded" }).where(eq(payments.providerReference, event.data.reference));
+        if (verified.data?.status === "success") await fulfillPayment(db, event.data.reference);
         return;
       }
       const refundEvents = new Set(["refund.pending", "refund.processing", "refund.needs-attention", "refund.failed", "refund.processed"]);

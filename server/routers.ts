@@ -76,7 +76,7 @@ const parseTransaction = (value: unknown) => { if (!value || typeof value !== "o
 const parseTopup = (value: unknown) => { if (!value || typeof value !== "object") throw new Error("Top-up details are required"); const input = value as Record<string, unknown>; const amountCents = Number(input.amountCents); if (!Number.isInteger(amountCents) || amountCents < 10000 || amountCents > 500000) throw new Error("Top-up must be between KES 100 and KES 5,000"); if (typeof input.phone !== "string" || !input.phone.trim()) throw new Error("Phone number is required"); return { amountCents, phone: input.phone.trim() }; };
 
 async function getBalance(db: any, userId: number) { const row = (await db.select().from(walletBalances).where(eq(walletBalances.userId, userId)).limit(1))[0]; return row?.balanceCents ?? 0; }
-async function fulfillPayment(db: any, reference: string) {
+export async function fulfillPayment(db: any, reference: string) {
   const verification = await verifyTransaction(reference);
   const data = verification.data;
   const payment = (await db.select().from(payments).where(eq(payments.providerReference, reference)).limit(1))[0];
